@@ -8,6 +8,7 @@ from app.services.deck_schema_builder import build_structured_slides_from_plan, 
 from app.services.lesson_narrative_planner import build_lesson_narrative_plan
 from app.services.pedagogy_flows import select_pedagogy_flow
 from app.services.pptx_renderer import PPTXRenderer
+from app.services.visual_resolver import resolve_deck_visuals
 from app.services.slide_quality import apply_quality_guards_to_lesson
 from app.services.prompt_stack import build_lesson_planner_prompt, build_slide_author_prompt
 import logging
@@ -530,6 +531,13 @@ async def _generate_planned_lesson_deck(request: DeckGenerateRequest) -> LessonD
         if visual_metadata:
             slide_obj.visualMetadata = visual_metadata
 
+    # Phase 1: resolve picture assets once, server-side (provider URL stored
+    # on slide.visual.asset) so preview and PPTX show the identical image.
+    try:
+        await resolve_deck_visuals(slide_objects, subject=request.subject)
+    except Exception as exc:  # resolver records per-slide failures; never block deck
+        logger.warning("Visual resolution failed, continuing without assets: %s", exc)
+
     learning_objectives = [
         LearningObjective(
             objective=slide.objective or slide.title,
@@ -718,6 +726,10 @@ async def render_pptx(request: PPTXRenderRequest):
     """Render an already-constructed canonical lesson deck to PPTX."""
     try:
         lesson_deck = apply_quality_guards_to_lesson(request.lesson)
+        try:
+            await resolve_deck_visuals(lesson_deck.slides, subject=lesson_deck.meta.subject)
+        except Exception as exc:
+            logger.warning("Visual backfill failed, rendering with existing assets: %s", exc)
         theme = request.theme or lesson_deck.meta.theme or "default"
         renderer = PPTXRenderer(theme=theme)
         pptx_file = await renderer.render_lesson_deck(lesson_deck)

@@ -843,6 +843,17 @@ class PPTXRenderer:
         query = (slide_data.imageQuery or "").strip()
         if not query and slide_data.visualMetadata:
             query = str((slide_data.visualMetadata.visualConfig or {}).get("imageQuery") or "").strip()
+        asset = slide_data.visual.asset if slide_data.visual else None
+        if asset and asset.status == "ready" and asset.url:
+            try:
+                import httpx
+                async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+                    resp = await client.get(asset.url)
+                    resp.raise_for_status()
+                return BytesIO(resp.content), asset.attribution
+            except Exception as exc:
+                logger.warning("Stored visual asset download failed for %s: %s", slide_data.title, exc)
+                # fall through to legacy stock fetch
         if not query:
             return None, None
         try:

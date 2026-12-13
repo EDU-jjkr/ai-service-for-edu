@@ -75,6 +75,31 @@ class VisualMetadata(BaseModel):
     reasoning: Optional[str] = None  # Why this visual type was chosen
 
 
+class VisualAsset(BaseModel):
+    """Resolved visual asset. Phase 1 stores the provider URL (no new storage infra)."""
+    status: str = "pending"  # ready | failed | skipped | pending
+    url: Optional[str] = None
+    provider: Optional[str] = None  # unsplash | pexels | curated | generated | native
+    providerId: Optional[str] = None
+    attribution: Optional[str] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+    failureReason: Optional[str] = None
+
+
+class SlideVisual(BaseModel):
+    """Canonical per-slide visual contract (legacy imageQuery/visualMetadata mirror it)."""
+    family: str = "none"  # photo|diagram|chart|equation|illustration|comparison|timeline|none
+    layoutId: Optional[str] = None
+    sourceStrategy: str = "none"  # native|curated|stock|generated|none
+    prompt: Optional[str] = None
+    query: Optional[str] = None
+    caption: Optional[str] = None
+    altText: Optional[str] = None
+    aspectRatio: Optional[str] = None
+    asset: Optional[VisualAsset] = None
+
+
 class PedagogicalRole(str, Enum):
     """Pedagogical roles for structured slides"""
     HOOK = "hook"
@@ -169,6 +194,7 @@ class Slide(BaseModel):
     imageQuery: Optional[str] = None  # Search query for stock photos (e.g., "sun shining on ocean")
     imageUrl: Optional[str] = None  # Deprecated: kept for backward compatibility
     visualMetadata: Optional[VisualMetadata] = None
+    visual: Optional[SlideVisual] = None
     clusterId: Optional[str] = None
     pedagogicalRole: Optional[PedagogicalRole] = None
     instructionalGoal: Optional[str] = None
