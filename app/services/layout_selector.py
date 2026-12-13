@@ -46,6 +46,8 @@ def can_render_image_slide(slide: Slide) -> bool:
     carry imageQuery. Slides whose primary visual is a chart/diagram/math
     are not image slides.
     """
+    if slide.visual and slide.visual.asset and slide.visual.asset.status == "ready" and slide.visual.asset.url:
+        return True
     query = (slide.imageQuery or "").strip()
     metadata = slide.visualMetadata
     if metadata and metadata.visualType:
