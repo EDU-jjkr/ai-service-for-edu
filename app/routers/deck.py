@@ -9,6 +9,7 @@ from app.services.lesson_narrative_planner import build_lesson_narrative_plan
 from app.services.pedagogy_flows import select_pedagogy_flow
 from app.services.pptx_renderer import PPTXRenderer
 from app.services.visual_resolver import resolve_deck_visuals
+from app.services.layout_registry import enforce_text_budget
 from app.services.slide_quality import apply_quality_guards_to_lesson
 from app.services.prompt_stack import build_lesson_planner_prompt, build_slide_author_prompt
 import logging

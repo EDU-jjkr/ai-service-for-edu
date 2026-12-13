@@ -227,7 +227,7 @@ If the slide type is ACTIVITY or ASSESSMENT, structure your content as:
 • Detailed Explanation: [Step-by-step explanation of the solution]
 • Common Mistakes: [What students typically get wrong]
 
-For non-question slides, provide comprehensive bullet points with explanations."""
+For non-question slides, provide BRIEF on-slide bullets (max 5, each under 110 characters); put explanations and detail in speakerNotes, not on the slide."""
 
         slide_type = slide_outline.get('slideType', slide_outline.get('type', 'CONCEPT'))
         bloom_level = slide_outline.get('bloom_level', 'UNDERSTAND')
@@ -347,7 +347,7 @@ Include enough detail that a teacher can use this to deliver a complete lesson o
                     "• How this connects to other topics"
                 )
             else:
-                content_guidance = "Provide 6-8 comprehensive bullet points covering the core ideas."
+                content_guidance = "Provide 3-5 brief bullet points (each under 110 characters) covering the core ideas; move detail to speakerNotes."
 
             system_message = f"""You are an expert teacher for Grade {grade_level} {subject}.
 Return a SINGLE valid JSON object with these exact keys: content, speakerNotes, visualSpec.

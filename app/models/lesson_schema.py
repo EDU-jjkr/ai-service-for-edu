@@ -40,6 +40,8 @@ class LessonMetadata(BaseModel):
     grade: str
     standards: List[str] = []  # Aligned curriculum standards (e.g., ["RL.5.1", "RL.5.2"])
     theme: str = "default"  # PowerPoint theme name
+    imageStyle: Optional[str] = None  # Deck-level art direction for visuals (Phase 3)
+    visualPlan: Optional[Dict[str, Any]] = None  # Deck visual plan summary (Phase 3)
     pedagogical_model: PedagogicalModel = PedagogicalModel.I_DO_WE_DO_YOU_DO
     pedagogical_flow: str = "default_classroom"
     created_at: datetime = Field(default_factory=datetime.utcnow)
