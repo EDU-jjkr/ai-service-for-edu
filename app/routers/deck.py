@@ -10,6 +10,7 @@ from app.services.pedagogy_flows import select_pedagogy_flow
 from app.services.pptx_renderer import PPTXRenderer
 from app.services.visual_resolver import resolve_deck_visuals
 from app.services.layout_registry import enforce_text_budget
+from app.services.visual_repair import apply_visual_action
 from app.services.slide_quality import apply_quality_guards_to_lesson
 from app.services.prompt_stack import build_lesson_planner_prompt, build_slide_author_prompt
 import logging
@@ -1158,6 +1159,31 @@ async def regenerate_slide_content(deck_id: str, slide_id: str, req: RegenerateC
     return {"status": "success", "slide": target_slide}
 
 
+
+class VisualRepairRequest(BaseModel):
+    slide: Slide
+    action: str
+    query: Optional[str] = None
+    family: Optional[str] = None
+    subject: str = ""
+
+
+@router.post("/slides/visual-repair")
+async def repair_slide_visual(request: VisualRepairRequest):
+    """Phase 4: replace/regenerate/remove/switch one slide's visual.
+
+    Stateless: caller (EDU backend) persists the returned slide, so PPTX
+    export and preview both reflect the repaired asset.
+    """
+    try:
+        slide = await apply_visual_action(
+            request.slide, request.action, query=request.query,
+            family=request.family, subject=request.subject,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "success", "slide": slide}
+
 @router.post("/deck/{deck_id}/slide/{slide_id}/update-visual")
 async def update_slide_visual(deck_id: str, slide_id: str):
     """Granular edit: Update the visual/image query for a single slide without changing text"""
@@ -1169,19 +1195,8 @@ async def update_slide_visual(deck_id: str, slide_id: str):
     if not target_slide:
         raise HTTPException(status_code=404, detail="Slide not found")
         
-    from app.agents.visual_director_agent import VisualDirectorAgent
-    from app.models.lesson_schema import SlideType, BloomLevel
-    
-    query_result = await VisualDirectorAgent.generate_image_query(
-        slide_content=target_slide.content,
-        slide_title=target_slide.title,
-        bloom_level=target_slide.bloom_level,
-        subject=deck.meta.subject,
-        grade_level=deck.meta.grade,
-        slide_type=target_slide.slideType
-    )
-    
-    target_slide.imageQuery = query_result.get('imageQuery')
+    # Phase 4: regenerate through the resolver (stored asset), not just a new query.
+    target_slide = await apply_visual_action(target_slide, "regenerate", subject=deck.meta.subject)
     await DeckRepository.save_deck(deck)
     return {"status": "success", "slide": target_slide}
 
