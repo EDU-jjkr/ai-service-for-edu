@@ -36,8 +36,28 @@ def _has_visual_asset(slide: Slide) -> bool:
     return str(slide.visualIntent.assetType).lower() != "none"
 
 
+IMAGE_VISUAL_TYPES = {"stock_photo", "illustration", "photo"}
+
+
+def can_render_image_slide(slide: Slide) -> bool:
+    """Single predicate for "this slide should fetch/show a picture".
+
+    Accepts the canonical stock_photo metadata and legacy slides that only
+    carry imageQuery. Slides whose primary visual is a chart/diagram/math
+    are not image slides.
+    """
+    query = (slide.imageQuery or "").strip()
+    metadata = slide.visualMetadata
+    if metadata and metadata.visualType:
+        if metadata.visualType not in IMAGE_VISUAL_TYPES:
+            return False
+        if not query:
+            query = str((metadata.visualConfig or {}).get("imageQuery") or "").strip()
+    return bool(query)
+
+
 def _can_render_image_layout(slide: Slide) -> bool:
-    return bool(slide.imageQuery and _has_real_visual(slide))
+    return can_render_image_slide(slide)
 
 
 def _has_real_visual(slide: Slide) -> bool:

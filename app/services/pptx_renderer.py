@@ -29,6 +29,7 @@ from app.services.image_processor import ImageProcessor
 from app.services.layout_selector import (
     LayoutSelectionError,
     VISUAL_STATE_REJECTED,
+    can_render_image_slide,
     get_visual_outcome,
     select_layout_for_slide,
 )
@@ -528,16 +529,15 @@ class PPTXRenderer:
             return
 
         visual_outcome = get_visual_outcome(slide_data)
-        has_real_visual = bool(slide_data.visualMetadata and slide_data.visualMetadata.visualType)
+        can_image = can_render_image_slide(slide_data)
         slide_type = slide_data.slideType
         visual = self._extract_chart_config(slide_data)
         if visual:
             self._create_chart_slide(prs, slide_data, lesson, index, visual)
         elif (
             slide_type == SlideType.INTRODUCTION
-            and slide_data.imageQuery
             and visual_outcome != VISUAL_STATE_REJECTED
-            and has_real_visual
+            and can_image
         ):
             image_stream, attribution = await self._fetch_image(slide_data, lesson.meta.subject)
             if image_stream:
@@ -549,9 +549,8 @@ class PPTXRenderer:
         elif slide_type == SlideType.SUMMARY:
             self._create_summary_slide(prs, slide_data, lesson, index)
         elif (
-            slide_data.imageQuery
-            and visual_outcome != VISUAL_STATE_REJECTED
-            and has_real_visual
+            visual_outcome != VISUAL_STATE_REJECTED
+            and can_image
         ):
             image_stream, attribution = await self._fetch_image(slide_data, lesson.meta.subject)
             if image_stream:
@@ -577,7 +576,7 @@ class PPTXRenderer:
             raise
         layout_id = selected_layout.layout_id
         visual_outcome = get_visual_outcome(slide_data)
-        has_real_visual = bool(slide_data.visualMetadata and slide_data.visualMetadata.visualType)
+        can_image = can_render_image_slide(slide_data)
 
         if layout_id in {"guided-practice", "independent-practice"}:
             self._create_practice_slide(prs, slide_data, lesson, index)
@@ -592,7 +591,7 @@ class PPTXRenderer:
             return True
 
         if layout_id == "concept-with-image":
-            if visual_outcome == VISUAL_STATE_REJECTED or not has_real_visual:
+            if visual_outcome == VISUAL_STATE_REJECTED or not can_image:
                 self._create_concept_slide(prs, slide_data, lesson, index)
                 return True
             image_stream, attribution = await self._fetch_image(slide_data, lesson.meta.subject)
@@ -841,10 +840,13 @@ class PPTXRenderer:
         self._add_text(slide, "slides", Inches(8.95), Inches(3.08), Inches(2.0), Inches(0.35), 16, True, (255, 255, 255), PP_ALIGN.CENTER)
 
     async def _fetch_image(self, slide_data: Slide, subject: str) -> Tuple[Optional[BytesIO], Optional[str]]:
-        if not slide_data.imageQuery:
+        query = (slide_data.imageQuery or "").strip()
+        if not query and slide_data.visualMetadata:
+            query = str((slide_data.visualMetadata.visualConfig or {}).get("imageQuery") or "").strip()
+        if not query:
             return None, None
         try:
-            return await self.stock_photo_service.fetch_image(slide_data.imageQuery, orientation="landscape", subject=subject)
+            return await self.stock_photo_service.fetch_image(query, orientation="landscape", subject=subject)
         except Exception as exc:
             logger.warning("Image fetch failed for %s: %s", slide_data.title, exc)
             return None, None

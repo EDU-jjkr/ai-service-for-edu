@@ -89,7 +89,19 @@ def _visual_metadata_from_spec(visual_spec: dict | None) -> VisualMetadata | Non
             reasoning="Generated in-context by content agent",
         )
 
-    # stock_photo and none: no VisualMetadata (imageQuery is stored on the slide directly)
+    if vtype == "stock_photo":
+        query = (visual_spec.get("imageQuery") or "").strip()
+        if not query:
+            return None
+        return VisualMetadata(
+            visualType="stock_photo",
+            visualConfig={"imageQuery": query},
+            generatedBy="unsplash",
+            confidence=80.0,
+            reasoning="Stock photo selected in-context by content agent",
+        )
+
+    # none / unknown: no visual
     return None
 
 
