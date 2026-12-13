@@ -535,6 +535,8 @@ async def _generate_planned_lesson_deck(request: DeckGenerateRequest) -> LessonD
 
     # Phase 1: resolve picture assets once, server-side (provider URL stored
     # on slide.visual.asset) so preview and PPTX show the identical image.
+    for slide_obj in slide_objects:
+        enforce_text_budget(slide_obj)
     try:
         await resolve_deck_visuals(slide_objects, subject=request.subject)
     except Exception as exc:  # resolver records per-slide failures; never block deck
@@ -550,6 +552,17 @@ async def _generate_planned_lesson_deck(request: DeckGenerateRequest) -> LessonD
 
     return LessonDeck(
         meta=LessonMetadata(
+            imageStyle=(
+                f"bright, clean educational photography/illustration for {request.subject}, "
+                "consistent warm palette, no text in image"
+            ),
+            visualPlan={
+                "visualSlides": sum(
+                    1 for s in slide_objects
+                    if s.visual and s.visual.asset and s.visual.asset.status == "ready"
+                ),
+                "totalSlides": len(slide_objects),
+            },
             topic=topic,
             grade=request.gradeLevel,
             subject=request.subject,

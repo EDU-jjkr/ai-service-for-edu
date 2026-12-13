@@ -232,6 +232,24 @@ async def resolve_deck_visuals(slides: list[Slide], *, subject: str = "", concur
             async with semaphore:
                 await resolve_slide_visual(slide, subject=subject, client=client)
         await asyncio.gather(*(run(s) for s in slides))
+    # Phase 5: AI illustration fallback for failed stock slides only,
+    # disabled by default and capped per deck.
+    from app.services.ai_illustration import IllustrationConfig, generate_illustration
+
+    config = IllustrationConfig.from_env()
+    if config.active:
+        generated = 0
+        for slide in slides:
+            if generated >= config.max_per_deck:
+                break
+            asset = slide.visual.asset if slide.visual else None
+            if slide.visual and slide.visual.family in {"photo", "illustration"} and asset and asset.status == "failed":
+                new_asset = await generate_illustration(slide, config)
+                generated += 1
+                if new_asset.status == "ready":
+                    slide.visual.asset = new_asset
+                    slide.visual.family = "illustration"
+        logger.info("ai illustration fallback attempted=%d cap=%d", generated, config.max_per_deck)
     counts: dict[str, int] = {}
     for slide in slides:
         status = slide.visual.asset.status if slide.visual and slide.visual.asset else "none"
