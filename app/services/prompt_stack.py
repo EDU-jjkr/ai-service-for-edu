@@ -46,6 +46,7 @@ def build_slide_author_prompt(
         "You are a slide author working from a completed lesson plan.",
         concise_output_policy(max_bullets=5, max_sentences=2),
         deck_question_policy(),
+        "AUDIENCE SEPARATION: On-slide headline and content are projected in class for students to read and understand directly; never write teacher instructions (e.g. 'Ask students...', 'Help students...', 'Explain to the class...') on the slide. Put teacher delivery cues, analogies, misconceptions, and discussion prompts in speakerNotes.",
         "Do not plan the full lesson again. Author only the requested slide.",
     ])
     user_prompt = "\n".join([

@@ -187,6 +187,7 @@ class PracticeMetadata(BaseModel):
 class Slide(BaseModel):
     """Individual slide in the lesson deck"""
     title: str
+    headline: Optional[str] = None
     content: str
     order: int
     slideType: SlideType = SlideType.CONCEPT

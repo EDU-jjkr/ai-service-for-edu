@@ -181,6 +181,7 @@ def _lesson_from_payload(
         fallback_slide = fallback_slides[i] if fallback_slides and i < len(fallback_slides) else None
         slide_obj = Slide(
             title=slide.get("title") or (fallback_slide.title if fallback_slide else f"Slide {i+1}"),
+            headline=slide.get("headline") or (fallback_slide.headline if fallback_slide else None),
             content=slide.get("content") or (fallback_slide.content if fallback_slide else ""),
             order=slide.get("order", i + 1),
             slideType=_enum_value(
@@ -443,6 +444,19 @@ def _build_structured_slide_shell(request: DeckGenerateRequest) -> list[Slide]:
     )
 
 
+_PLACEHOLDER_CONTENT_MARKERS = (
+    "content generation in progress. please regenerate this slide.",
+    "content placeholder",
+)
+
+
+def _is_placeholder_content(content: str | None) -> bool:
+    normalized = (content or "").strip().lower()
+    if not normalized:
+        return True
+    return any(normalized == marker or normalized.endswith(marker) for marker in _PLACEHOLDER_CONTENT_MARKERS)
+
+
 def _merge_generated_content_into_structured_slides(
     structured_slides: list[Slide],
     generated_slide_payloads: list[dict],
@@ -451,14 +465,24 @@ def _merge_generated_content_into_structured_slides(
 
     for index, structured_slide in enumerate(structured_slides):
         generated = generated_slide_payloads[index] if index < len(generated_slide_payloads) else {}
+        generated_content = (generated.get("content") or "").strip()
+        if _is_placeholder_content(generated_content):
+            raise RuntimeError(
+                f"Slide {index + 1} ({generated.get('title') or structured_slide.title}) "
+                "did not produce valid generated content"
+            )
         slide = structured_slide.model_copy(deep=True)
         slide.order = index + 1
         slide.title = generated.get("title") or slide.title
-        slide.content = generated.get("content") or slide.content
+        slide.headline = generated.get("headline") or slide.headline
+        slide.content = generated_content
         slide.speakerNotes = generated.get("speakerNotes") or slide.speakerNotes
         slide.imageQuery = generated.get("imageQuery") or slide.imageQuery
         slide.objective = generated.get("objective") or slide.objective
         merged_slides.append(slide)
+
+    if not merged_slides:
+        raise RuntimeError("No slides were generated for this deck")
 
     return merged_slides
 
@@ -593,8 +617,12 @@ async def _generate_legacy_lesson_deck(
         temperature=0.7,
     )
 
+    raw_slides = result.get("slides") or []
+    if not isinstance(raw_slides, list) or not raw_slides:
+        raise RuntimeError("AI returned no slides for this deck")
+
     fallback_slides = []
-    for slide_data in result.get("slides", []):
+    for slide_data in raw_slides:
         content = slide_data.get("content", "")
         if isinstance(content, list):
             content = "\n".join(str(item) for item in content)
@@ -602,6 +630,11 @@ async def _generate_legacy_lesson_deck(
             content = json.dumps(content)
         elif not isinstance(content, str):
             content = str(content)
+
+        if _is_placeholder_content(content):
+            raise RuntimeError(
+                f"Slide '{slide_data.get('title', 'Untitled')}' returned empty or placeholder content"
+            )
 
         fallback_slides.append(
             Slide(
@@ -612,7 +645,7 @@ async def _generate_legacy_lesson_deck(
         )
 
     return _lesson_from_payload(
-        slides_data=result.get("slides", []),
+        slides_data=raw_slides,
         topic=result.get("title") or topic,
         subject=request.subject,
         grade_level=request.gradeLevel,
@@ -683,6 +716,8 @@ async def generate_deck(request: DeckGenerateRequest):
             title=request.topic or ", ".join(str(topic) for topic in topics_list if topic),
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Deck generation failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to generate deck: {str(e)}")
@@ -731,6 +766,8 @@ async def generate_deck_pptx(request: DeckGenerateRequest):
             headers={"Content-Disposition": f"attachment; filename={filename}"}
         )
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"PPTX export failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to generate PPTX: {str(e)}")
@@ -815,6 +852,8 @@ async def generate_complete_deck(request: DeckGenerateRequest):
         title = (request.topic or ", ".join(request.topics) if request.topics else "Teaching Deck") + level_suffix
         return _serialize_lesson_deck_payload(lesson_deck, title=title)
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"[COMPLETE PIPELINE] ❌ Failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Pipeline failed: {str(e)}")

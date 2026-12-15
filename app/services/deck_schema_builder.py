@@ -198,6 +198,18 @@ def _build_shell_from_outline(slide_outline: dict, order: int, cluster_index: in
     )
 
 
+def _build_instructional_goal(cluster_kind: str, subtopic: str) -> str:
+    goals = {
+        "hook": f"Why {subtopic} matters in everyday life",
+        "explain": f"Core ideas and principles of {subtopic}",
+        "example": f"Step-by-step worked example: {subtopic}",
+        "guided_practice": f"Practice applying {subtopic} step by step",
+        "independent_practice": f"Check your understanding of {subtopic}",
+        "summary": f"Key takeaways from {subtopic}",
+    }
+    return goals.get(cluster_kind, f"Explore key concepts of {subtopic}")
+
+
 def build_structured_slides_from_plan(
     plan: LessonNarrativePlan,
     subject: str,
@@ -224,7 +236,7 @@ def build_structured_slides_from_plan(
                 objective=f"{cluster.kind.replace('_', ' ').title()} for {subtopic}",
                 clusterId=f"{cluster.kind}_{cluster_index}",
                 pedagogicalRole=cluster_config["role"],
-                instructionalGoal=f"Help students engage with {subtopic} through {cluster.kind.replace('_', ' ')}.",
+                instructionalGoal=_build_instructional_goal(cluster.kind, subtopic),
                 contentMode=cluster_config["mode"],
                 contentBlocks=_build_blocks(cluster.kind, title),
                 layoutCandidates=list(cluster_config["layouts"]),
