@@ -78,3 +78,46 @@ def build_visual_intent_prompt(
         f"subject: {subject}",
     ])
     return PromptBundle(system_prompt=system_prompt, user_prompt=user_prompt)
+
+
+def build_gamma_deck_input_prompt(
+    *,
+    topic: str,
+    subject: str,
+    grade_level: str,
+    chapter: str | None,
+    pedagogy_flow: str,
+    additional_instructions: str | None,
+    num_slides: int,
+) -> tuple[str, str]:
+    """Build the Core lesson prompt bundle formatted for Gamma AI (max 10 slides)."""
+    planner_bundle = build_lesson_planner_prompt(
+        topic=topic,
+        subject=subject,
+        grade_level=grade_level,
+        chapter=chapter,
+        pedagogy_flow=pedagogy_flow,
+        additional_instructions=additional_instructions,
+    )
+    slide_budget = min(max(int(num_slides or 10), 1), 10)
+    input_text = "\n\n".join([
+        planner_bundle.system_prompt,
+        planner_bundle.user_prompt,
+        (
+            f"Create an engaging classroom presentation of at most {slide_budget} slides "
+            f"covering {topic} for Grade {grade_level} {subject}. "
+            "Follow Bloom's Taxonomy progression from foundational recall and clear concept "
+            "explanations with worked examples to practice questions and a concise summary."
+        ),
+    ])
+    extra_instructions = "\n".join([
+        "AUDIENCE SEPARATION: Slide titles and body content are projected in class for students to read directly; never write teacher meta-instructions (e.g. 'Ask students...', 'Help students...') on the slide itself.",
+        "Put teacher delivery cues, pacing tips, common misconceptions, and discussion prompts into speaker notes.",
+        f"Strictly generate no more than {slide_budget} cards/slides in total.",
+        *(
+            [f"Teacher instructions: {additional_instructions.strip()}"]
+            if additional_instructions and additional_instructions.strip()
+            else []
+        ),
+    ])
+    return input_text, extra_instructions[:5000]
