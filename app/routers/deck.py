@@ -8,6 +8,9 @@ from app.services.deck_schema_builder import build_structured_slides_from_plan, 
 from app.services.lesson_narrative_planner import build_lesson_narrative_plan
 from app.services.pedagogy_flows import select_pedagogy_flow
 from app.services.pptx_renderer import PPTXRenderer
+from app.services.visual_resolver import resolve_deck_visuals
+from app.services.layout_registry import enforce_text_budget
+from app.services.visual_repair import apply_visual_action
 from app.services.slide_quality import apply_quality_guards_to_lesson
 from app.services.prompt_stack import build_lesson_planner_prompt, build_slide_author_prompt
 import logging
@@ -89,7 +92,19 @@ def _visual_metadata_from_spec(visual_spec: dict | None) -> VisualMetadata | Non
             reasoning="Generated in-context by content agent",
         )
 
-    # stock_photo and none: no VisualMetadata (imageQuery is stored on the slide directly)
+    if vtype == "stock_photo":
+        query = (visual_spec.get("imageQuery") or "").strip()
+        if not query:
+            return None
+        return VisualMetadata(
+            visualType="stock_photo",
+            visualConfig={"imageQuery": query},
+            generatedBy="unsplash",
+            confidence=80.0,
+            reasoning="Stock photo selected in-context by content agent",
+        )
+
+    # none / unknown: no visual
     return None
 
 
@@ -166,6 +181,7 @@ def _lesson_from_payload(
         fallback_slide = fallback_slides[i] if fallback_slides and i < len(fallback_slides) else None
         slide_obj = Slide(
             title=slide.get("title") or (fallback_slide.title if fallback_slide else f"Slide {i+1}"),
+            headline=slide.get("headline") or (fallback_slide.headline if fallback_slide else None),
             content=slide.get("content") or (fallback_slide.content if fallback_slide else ""),
             order=slide.get("order", i + 1),
             slideType=_enum_value(
@@ -428,6 +444,19 @@ def _build_structured_slide_shell(request: DeckGenerateRequest) -> list[Slide]:
     )
 
 
+_PLACEHOLDER_CONTENT_MARKERS = (
+    "content generation in progress. please regenerate this slide.",
+    "content placeholder",
+)
+
+
+def _is_placeholder_content(content: str | None) -> bool:
+    normalized = (content or "").strip().lower()
+    if not normalized:
+        return True
+    return any(normalized == marker or normalized.endswith(marker) for marker in _PLACEHOLDER_CONTENT_MARKERS)
+
+
 def _merge_generated_content_into_structured_slides(
     structured_slides: list[Slide],
     generated_slide_payloads: list[dict],
@@ -436,14 +465,24 @@ def _merge_generated_content_into_structured_slides(
 
     for index, structured_slide in enumerate(structured_slides):
         generated = generated_slide_payloads[index] if index < len(generated_slide_payloads) else {}
+        generated_content = (generated.get("content") or "").strip()
+        if _is_placeholder_content(generated_content):
+            raise RuntimeError(
+                f"Slide {index + 1} ({generated.get('title') or structured_slide.title}) "
+                "did not produce valid generated content"
+            )
         slide = structured_slide.model_copy(deep=True)
         slide.order = index + 1
         slide.title = generated.get("title") or slide.title
-        slide.content = generated.get("content") or slide.content
+        slide.headline = generated.get("headline") or slide.headline
+        slide.content = generated_content
         slide.speakerNotes = generated.get("speakerNotes") or slide.speakerNotes
         slide.imageQuery = generated.get("imageQuery") or slide.imageQuery
         slide.objective = generated.get("objective") or slide.objective
         merged_slides.append(slide)
+
+    if not merged_slides:
+        raise RuntimeError("No slides were generated for this deck")
 
     return merged_slides
 
@@ -518,6 +557,15 @@ async def _generate_planned_lesson_deck(request: DeckGenerateRequest) -> LessonD
         if visual_metadata:
             slide_obj.visualMetadata = visual_metadata
 
+    # Phase 1: resolve picture assets once, server-side (provider URL stored
+    # on slide.visual.asset) so preview and PPTX show the identical image.
+    for slide_obj in slide_objects:
+        enforce_text_budget(slide_obj)
+    try:
+        await resolve_deck_visuals(slide_objects, subject=request.subject)
+    except Exception as exc:  # resolver records per-slide failures; never block deck
+        logger.warning("Visual resolution failed, continuing without assets: %s", exc)
+
     learning_objectives = [
         LearningObjective(
             objective=slide.objective or slide.title,
@@ -528,6 +576,17 @@ async def _generate_planned_lesson_deck(request: DeckGenerateRequest) -> LessonD
 
     return LessonDeck(
         meta=LessonMetadata(
+            imageStyle=(
+                f"bright, clean educational photography/illustration for {request.subject}, "
+                "consistent warm palette, no text in image"
+            ),
+            visualPlan={
+                "visualSlides": sum(
+                    1 for s in slide_objects
+                    if s.visual and s.visual.asset and s.visual.asset.status == "ready"
+                ),
+                "totalSlides": len(slide_objects),
+            },
             topic=topic,
             grade=request.gradeLevel,
             subject=request.subject,
@@ -558,8 +617,12 @@ async def _generate_legacy_lesson_deck(
         temperature=0.7,
     )
 
+    raw_slides = result.get("slides") or []
+    if not isinstance(raw_slides, list) or not raw_slides:
+        raise RuntimeError("AI returned no slides for this deck")
+
     fallback_slides = []
-    for slide_data in result.get("slides", []):
+    for slide_data in raw_slides:
         content = slide_data.get("content", "")
         if isinstance(content, list):
             content = "\n".join(str(item) for item in content)
@@ -567,6 +630,11 @@ async def _generate_legacy_lesson_deck(
             content = json.dumps(content)
         elif not isinstance(content, str):
             content = str(content)
+
+        if _is_placeholder_content(content):
+            raise RuntimeError(
+                f"Slide '{slide_data.get('title', 'Untitled')}' returned empty or placeholder content"
+            )
 
         fallback_slides.append(
             Slide(
@@ -577,7 +645,7 @@ async def _generate_legacy_lesson_deck(
         )
 
     return _lesson_from_payload(
-        slides_data=result.get("slides", []),
+        slides_data=raw_slides,
         topic=result.get("title") or topic,
         subject=request.subject,
         grade_level=request.gradeLevel,
@@ -648,6 +716,8 @@ async def generate_deck(request: DeckGenerateRequest):
             title=request.topic or ", ".join(str(topic) for topic in topics_list if topic),
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Deck generation failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to generate deck: {str(e)}")
@@ -696,6 +766,8 @@ async def generate_deck_pptx(request: DeckGenerateRequest):
             headers={"Content-Disposition": f"attachment; filename={filename}"}
         )
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"PPTX export failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to generate PPTX: {str(e)}")
@@ -706,6 +778,10 @@ async def render_pptx(request: PPTXRenderRequest):
     """Render an already-constructed canonical lesson deck to PPTX."""
     try:
         lesson_deck = apply_quality_guards_to_lesson(request.lesson)
+        try:
+            await resolve_deck_visuals(lesson_deck.slides, subject=lesson_deck.meta.subject)
+        except Exception as exc:
+            logger.warning("Visual backfill failed, rendering with existing assets: %s", exc)
         theme = request.theme or lesson_deck.meta.theme or "default"
         renderer = PPTXRenderer(theme=theme)
         pptx_file = await renderer.render_lesson_deck(lesson_deck)
@@ -776,6 +852,8 @@ async def generate_complete_deck(request: DeckGenerateRequest):
         title = (request.topic or ", ".join(request.topics) if request.topics else "Teaching Deck") + level_suffix
         return _serialize_lesson_deck_payload(lesson_deck, title=title)
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"[COMPLETE PIPELINE] ❌ Failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Pipeline failed: {str(e)}")
@@ -1133,6 +1211,31 @@ async def regenerate_slide_content(deck_id: str, slide_id: str, req: RegenerateC
     return {"status": "success", "slide": target_slide}
 
 
+
+class VisualRepairRequest(BaseModel):
+    slide: Slide
+    action: str
+    query: Optional[str] = None
+    family: Optional[str] = None
+    subject: str = ""
+
+
+@router.post("/slides/visual-repair")
+async def repair_slide_visual(request: VisualRepairRequest):
+    """Phase 4: replace/regenerate/remove/switch one slide's visual.
+
+    Stateless: caller (EDU backend) persists the returned slide, so PPTX
+    export and preview both reflect the repaired asset.
+    """
+    try:
+        slide = await apply_visual_action(
+            request.slide, request.action, query=request.query,
+            family=request.family, subject=request.subject,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "success", "slide": slide}
+
 @router.post("/deck/{deck_id}/slide/{slide_id}/update-visual")
 async def update_slide_visual(deck_id: str, slide_id: str):
     """Granular edit: Update the visual/image query for a single slide without changing text"""
@@ -1144,19 +1247,8 @@ async def update_slide_visual(deck_id: str, slide_id: str):
     if not target_slide:
         raise HTTPException(status_code=404, detail="Slide not found")
         
-    from app.agents.visual_director_agent import VisualDirectorAgent
-    from app.models.lesson_schema import SlideType, BloomLevel
-    
-    query_result = await VisualDirectorAgent.generate_image_query(
-        slide_content=target_slide.content,
-        slide_title=target_slide.title,
-        bloom_level=target_slide.bloom_level,
-        subject=deck.meta.subject,
-        grade_level=deck.meta.grade,
-        slide_type=target_slide.slideType
-    )
-    
-    target_slide.imageQuery = query_result.get('imageQuery')
+    # Phase 4: regenerate through the resolver (stored asset), not just a new query.
+    target_slide = await apply_visual_action(target_slide, "regenerate", subject=deck.meta.subject)
     await DeckRepository.save_deck(deck)
     return {"status": "success", "slide": target_slide}
 

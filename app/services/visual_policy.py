@@ -32,25 +32,25 @@ def allowed_visual_families_for_slide(
     if role == PedagogicalRole.HOOK:
         if concept_type == "observational":
             return ("editorial_image", "real_world_photo")
-        return ("labeled_explainer",)
+        return ("editorial_image", "process_diagram")
 
     if role in {
         PedagogicalRole.EXPLAIN_CORE,
         PedagogicalRole.EXPLAIN_DEEPEN,
     }:
         if concept_type == "process":
-            return ("process_diagram", "labeled_explainer")
+            return ("process_diagram", "editorial_image")
         if concept_type == "quantitative":
             return ("equation", "annotated_chart")
         if concept_type == "comparison":
-            return ("comparison_visual", "labeled_explainer")
-        return ("labeled_explainer",)
+            return ("comparison_visual", "process_diagram")
+        return ("process_diagram", "editorial_image")
 
     if role == PedagogicalRole.WORKED_EXAMPLE:
         return ("equation", "annotated_chart", "process_diagram")
 
     if role == PedagogicalRole.COMPARE_EXAMPLE:
-        return ("comparison_visual", "labeled_explainer")
+        return ("comparison_visual", "process_diagram")
 
     if role in {
         PedagogicalRole.GUIDED_PRACTICE,

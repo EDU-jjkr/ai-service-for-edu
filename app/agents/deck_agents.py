@@ -141,6 +141,8 @@ MANDATORY REQUIREMENTS:
             )
             
             slides = result.get("slides", [])
+            if not isinstance(slides, list) or not slides:
+                raise ValueError("AI returned an empty lesson outline")
             
             # Validate Bloom's progression
             OutlinerAgent._validate_bloom_progression(slides)
@@ -149,13 +151,7 @@ MANDATORY REQUIREMENTS:
             
         except Exception as e:
             logger.error(f"Outliner failed: {e}")
-            # Fallback outline with Bloom's progression
-            return [
-                {"title": f"Introduction to {topic}", "slideType": "INTRODUCTION", "bloom_level": "REMEMBER", "objective": "Define key terms"},
-                {"title": "Key Concepts", "slideType": "CONCEPT", "bloom_level": "UNDERSTAND", "objective": "Explain main ideas"},
-                {"title": "Application", "slideType": "ACTIVITY", "bloom_level": "APPLY", "objective": "Apply knowledge"},
-                {"title": "Summary", "slideType": "SUMMARY", "bloom_level": "CREATE", "objective": "Synthesize learning"}
-            ]
+            raise RuntimeError(f"Failed to generate lesson outline: {e}") from e
     
     @staticmethod
     def _validate_bloom_progression(slides: List[Dict]) -> None:
@@ -227,7 +223,7 @@ If the slide type is ACTIVITY or ASSESSMENT, structure your content as:
 • Detailed Explanation: [Step-by-step explanation of the solution]
 • Common Mistakes: [What students typically get wrong]
 
-For non-question slides, provide comprehensive bullet points with explanations."""
+For non-question slides, provide BRIEF on-slide bullets (max 5, each under 110 characters); put explanations and detail in speakerNotes, not on the slide."""
 
         slide_type = slide_outline.get('slideType', slide_outline.get('type', 'CONCEPT'))
         bloom_level = slide_outline.get('bloom_level', 'UNDERSTAND')
@@ -347,11 +343,17 @@ Include enough detail that a teacher can use this to deliver a complete lesson o
                     "• How this connects to other topics"
                 )
             else:
-                content_guidance = "Provide 6-8 comprehensive bullet points covering the core ideas."
+                content_guidance = "Provide 3-5 brief bullet points (each under 110 characters) covering the core ideas; move detail to speakerNotes."
 
-            system_message = f"""You are an expert teacher for Grade {grade_level} {subject}.
-Return a SINGLE valid JSON object with these exact keys: content, speakerNotes, visualSpec.
-Plain text only in content — no markdown bold (**).
+            system_message = f"""You are designing a classroom presentation slide for Grade {grade_level} {subject}.
+Return a SINGLE valid JSON object with these exact keys: headline, content, speakerNotes, visualSpec.
+Plain text only in headline and content — no markdown bold (**).
+
+CLASSROOM PRESENTATION RULE (CRITICAL):
+• headline & content are PROJECTED ON SCREEN for students to read and understand directly during class.
+  Write clear, engaging, student-friendly explanations, definitions, real-world examples, formulas, and questions.
+  NEVER write teacher commands or meta-instructions on the slide (do NOT write "Help students...", "Ask the class...", "Explain to students...", "Have students...", or "Teacher should...").
+• speakerNotes is ONLY for the teacher presenting the slide: include 2-3 quick talking points/analogies to explain the slide, 1 common student misconception to address, and 1 oral discussion question (plus answer hint on practice slides).
 
 VISUAL SPEC DECISION (choose ONE type for visualSpec.type):
 • "mermaid"     — when the slide describes a process, cycle, sequence, flow, hierarchy, state machine, or concept map.
@@ -366,20 +368,21 @@ VISUAL SPEC DECISION (choose ONE type for visualSpec.type):
 • "none"        — ACTIVITY, ASSESSMENT, SUMMARY slides; pure definition slides; worked examples; anything
                   where text alone is sufficient. When in doubt, use "none"."""
 
-            prompt = f"""Write a complete slide.
+            prompt = f"""Write a complete classroom slide.
 
 Title: {slide_plan.get('title', '')}
 Type: {slide_type}
 Bloom's Level: {bloom_level}
-Objective: {slide_plan.get('objective', '')}
+Focus: {slide_plan.get('objective', '')}
 
 Content must include:
 {content_guidance}
 
 Return ONLY this JSON (no extra keys, no comments):
 {{
-  "content": "slide text using • for bullet points",
-  "speakerNotes": "teacher notes under 100 words: 2-3 key teaching points, one misconception, one question",
+  "headline": "one short student-facing curiosity hook or key takeaway sentence under 110 characters",
+  "content": "student-facing slide text using • for bullet points",
+  "speakerNotes": "teacher delivery guide under 100 words: 2-3 talking points, one misconception, one discussion question",
   "visualSpec": {{
     "type": "mermaid|chart|math|stock_photo|none",
     "mermaidCode": "flowchart TD\\n    A[\\"Start\\"] --> B[\\"Step\\"]",
@@ -407,12 +410,19 @@ Include only the fields relevant to the chosen type; set irrelevant array fields
                     temperature=0.7,
                 )
 
+                content = (result.get("content") or "").strip()
+                if not content:
+                    raise ValueError(
+                        f"Slide {index + 1} ({slide_plan.get('title', 'Untitled')}) returned empty content"
+                    )
+
                 visual_spec = result.get('visualSpec') or {}
                 image_query = visual_spec.get('imageQuery') if visual_spec.get('type') == 'stock_photo' else None
 
                 return {
                     "title": slide_plan.get('title', f"Slide {index + 1}"),
-                    "content": result.get('content', ''),
+                    "headline": (result.get('headline') or '').strip() or None,
+                    "content": content,
                     "order": index,
                     "slideType": slide_type,
                     "bloom_level": bloom_level,
@@ -424,22 +434,23 @@ Include only the fields relevant to the chosen type; set irrelevant array fields
 
             except Exception as e:
                 logger.error(f"Failed to generate slide {index} ({slide_plan.get('title')}): {e}")
-                return {
-                    "title": slide_plan.get('title', f"Slide {index + 1}"),
-                    "content": "Content generation in progress. Please regenerate this slide.",
-                    "order": index,
-                    "slideType": slide_type,
-                    "bloom_level": bloom_level,
-                    "speakerNotes": "",
-                    "imageQuery": None,
-                    "visualSpec": {"type": "none"},
-                    "objective": slide_plan.get('objective', ''),
-                }
+                raise RuntimeError(
+                    f"Failed to generate slide {index + 1} ({slide_plan.get('title', 'Untitled')}): {e}"
+                ) from e
 
         logger.info(f"Generating {len(outline)} slides in parallel...")
-        slides = await asyncio.gather(*[generate_single_slide(plan, i) for i, plan in enumerate(outline)])
+        results = await asyncio.gather(
+            *[generate_single_slide(plan, i) for i, plan in enumerate(outline)],
+            return_exceptions=True,
+        )
+        failures = [r for r in results if isinstance(r, Exception)]
+        if failures:
+            raise RuntimeError(
+                f"Slide content generation failed ({len(failures)}/{len(outline)} slides): {failures[0]}"
+            ) from failures[0]
+        slides = list(results)
         logger.info(f"✓ Generated {len(slides)} slides")
-        return list(slides)
+        return slides
 
     @staticmethod
     def build_generation_outline(

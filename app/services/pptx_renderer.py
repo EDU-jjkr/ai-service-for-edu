@@ -25,10 +25,12 @@ from pptx.util import Inches, Pt
 
 from app.models.lesson_schema import ContentMode, LessonDeck, Slide, SlideType
 from app.services.stock_photo_service import StockPhotoService
+from app.services.diagram_renderer import latex_to_readable, parse_mermaid
 from app.services.image_processor import ImageProcessor
 from app.services.layout_selector import (
     LayoutSelectionError,
     VISUAL_STATE_REJECTED,
+    can_render_image_slide,
     get_visual_outcome,
     select_layout_for_slide,
 )
@@ -528,16 +530,21 @@ class PPTXRenderer:
             return
 
         visual_outcome = get_visual_outcome(slide_data)
-        has_real_visual = bool(slide_data.visualMetadata and slide_data.visualMetadata.visualType)
+        can_image = can_render_image_slide(slide_data)
         slide_type = slide_data.slideType
         visual = self._extract_chart_config(slide_data)
+        diagram_code = self._extract_visual_data(slide_data, "diagram").get("code")
+        equations = self._extract_visual_data(slide_data, "math").get("equations") or []
         if visual:
             self._create_chart_slide(prs, slide_data, lesson, index, visual)
+        elif diagram_code:
+            self._create_diagram_slide(prs, slide_data, lesson, index, diagram_code)
+        elif equations:
+            self._create_equation_slide(prs, slide_data, lesson, index, equations)
         elif (
             slide_type == SlideType.INTRODUCTION
-            and slide_data.imageQuery
             and visual_outcome != VISUAL_STATE_REJECTED
-            and has_real_visual
+            and can_image
         ):
             image_stream, attribution = await self._fetch_image(slide_data, lesson.meta.subject)
             if image_stream:
@@ -549,9 +556,8 @@ class PPTXRenderer:
         elif slide_type == SlideType.SUMMARY:
             self._create_summary_slide(prs, slide_data, lesson, index)
         elif (
-            slide_data.imageQuery
-            and visual_outcome != VISUAL_STATE_REJECTED
-            and has_real_visual
+            visual_outcome != VISUAL_STATE_REJECTED
+            and can_image
         ):
             image_stream, attribution = await self._fetch_image(slide_data, lesson.meta.subject)
             if image_stream:
@@ -562,6 +568,14 @@ class PPTXRenderer:
             self._create_concept_slide(prs, slide_data, lesson, index)
 
     async def _render_structured_layout(self, prs: Presentation, slide_data: Slide, lesson: LessonDeck, index: int) -> bool:
+        diagram_code = self._extract_visual_data(slide_data, "diagram").get("code")
+        if diagram_code:
+            self._create_diagram_slide(prs, slide_data, lesson, index, diagram_code)
+            return True
+        equations = self._extract_visual_data(slide_data, "math").get("equations") or []
+        if equations:
+            self._create_equation_slide(prs, slide_data, lesson, index, equations)
+            return True
         if not slide_data.layoutCandidates:
             return False
 
@@ -577,7 +591,7 @@ class PPTXRenderer:
             raise
         layout_id = selected_layout.layout_id
         visual_outcome = get_visual_outcome(slide_data)
-        has_real_visual = bool(slide_data.visualMetadata and slide_data.visualMetadata.visualType)
+        can_image = can_render_image_slide(slide_data)
 
         if layout_id in {"guided-practice", "independent-practice"}:
             self._create_practice_slide(prs, slide_data, lesson, index)
@@ -592,7 +606,7 @@ class PPTXRenderer:
             return True
 
         if layout_id == "concept-with-image":
-            if visual_outcome == VISUAL_STATE_REJECTED or not has_real_visual:
+            if visual_outcome == VISUAL_STATE_REJECTED or not can_image:
                 self._create_concept_slide(prs, slide_data, lesson, index)
                 return True
             image_stream, attribution = await self._fetch_image(slide_data, lesson.meta.subject)
@@ -821,6 +835,66 @@ class PPTXRenderer:
             self._add_section_list(slide, "Discussion Prompts", lines[5:] or lines[:4], Inches(5.72), Inches(2.34), Inches(6.0), Inches(3.5), max_items=5)
         self._add_notes(slide, slide_data)
 
+    def _extract_visual_data(self, slide_data: Slide, visual_type: str) -> Dict[str, Any]:
+        metadata = slide_data.visualMetadata
+        if not metadata or metadata.visualType != visual_type:
+            return {}
+        return (metadata.visualConfig or {}).get("generatedData", {}) or {}
+
+    def _create_diagram_slide(self, prs: Presentation, slide_data: Slide, lesson: LessonDeck, index: int, code: str):
+        slide = self._blank(prs)
+        self._slide_header(slide, slide_data, lesson, index, compact=True)
+        lines = split_content(slide_data.content)
+        self._add_section_list(slide, "What to notice", lines[:5], Inches(0.72), Inches(2.0), Inches(3.9), Inches(3.6), max_items=5)
+        model = parse_mermaid(code)
+        panel = (Inches(4.95), Inches(1.85), Inches(7.65), Inches(4.78))
+        self._add_rect(slide, *panel, self.theme["panel"], radius=True, line=self.theme["soft"])
+        if not model.valid:
+            logger.warning("Mermaid diagram downgraded to steps slide=%r reason=%s", slide_data.title, model.reason)
+            steps = model.nodes or lines[:6] or [slide_data.title]
+            self._add_section_list(slide, "Process steps", steps, Inches(5.45), Inches(2.2), Inches(6.6), Inches(4.0), max_items=8)
+            self._add_notes(slide, slide_data)
+            return
+        # Native shapes: flow left-to-right, wrapping into rows of 3.
+        cols = 3
+        box_w, box_h = Inches(2.15), Inches(1.05)
+        positions = []
+        for i, label in enumerate(model.nodes):
+            row, col = divmod(i, cols)
+            x = Inches(5.35 + col * 2.45)
+            y = Inches(2.25 + row * 1.55)
+            positions.append((x, y))
+            self._add_rect(slide, x, y, box_w, box_h, self.theme["soft"], radius=True, line=self.theme["accent"])
+            self._add_text(slide, shorten(label, 60), x + Inches(0.12), y + Inches(0.18), box_w - Inches(0.24), box_h - Inches(0.3), 13, True, self.theme["ink"], PP_ALIGN.CENTER)
+        for src, dst, edge_label in model.edges:
+            if src >= len(positions) or dst >= len(positions):
+                continue
+            x1, y1 = positions[src]
+            x2, y2 = positions[dst]
+            # Arrow glyph between boxes (connector routing is brittle in python-pptx).
+            if y1 == y2 and x2 > x1:
+                self._add_text(slide, "→", x1 + box_w - Inches(0.02), y1 + Inches(0.32), Inches(0.34), Inches(0.4), 18, True, self.theme["accent"], PP_ALIGN.CENTER)
+            elif y2 > y1:
+                self._add_text(slide, "↓", x2 + Inches(0.9), y1 + box_h - Inches(0.05), Inches(0.4), Inches(0.45), 18, True, self.theme["accent"], PP_ALIGN.CENTER)
+            if edge_label:
+                self._add_text(slide, shorten(edge_label, 24), x1 + box_w - Inches(0.3), y1 + Inches(0.68), Inches(0.9), Inches(0.3), 9, False, self.theme["muted"], PP_ALIGN.CENTER)
+        caption = (slide_data.visual.caption if slide_data.visual else None) or "Diagram"
+        self._add_text(slide, caption, Inches(5.35), Inches(6.25), Inches(6.8), Inches(0.3), 11, False, self.theme["muted"])
+        self._add_notes(slide, slide_data)
+
+    def _create_equation_slide(self, prs: Presentation, slide_data: Slide, lesson: LessonDeck, index: int, equations: List[str]):
+        slide = self._blank(prs)
+        self._slide_header(slide, slide_data, lesson, index, compact=True)
+        lines = split_content(slide_data.content)
+        self._add_section_list(slide, "What each symbol means", lines[:5], Inches(0.72), Inches(2.0), Inches(4.15), Inches(3.6), max_items=5)
+        self._add_rect(slide, Inches(5.25), Inches(1.85), Inches(7.0), Inches(4.78), self.theme["panel"], radius=True, line=self.theme["soft"])
+        readable = [latex_to_readable(eq) for eq in equations if str(eq).strip()][:4]
+        y = 2.35
+        for eq in readable:
+            self._add_text(slide, eq, Inches(5.75), Inches(y), Inches(6.0), Inches(0.85), 28, True, self.theme["ink"], PP_ALIGN.CENTER)
+            y += 1.05
+        self._add_notes(slide, slide_data)
+
     def _create_closing_slide(self, prs: Presentation, lesson: LessonDeck):
         slide = self._blank(prs)
         self._add_rect(slide, Inches(0.78), Inches(0.78), Inches(11.78), Inches(5.95), self.theme["panel"], radius=True, line=self.theme["soft"])
@@ -841,10 +915,24 @@ class PPTXRenderer:
         self._add_text(slide, "slides", Inches(8.95), Inches(3.08), Inches(2.0), Inches(0.35), 16, True, (255, 255, 255), PP_ALIGN.CENTER)
 
     async def _fetch_image(self, slide_data: Slide, subject: str) -> Tuple[Optional[BytesIO], Optional[str]]:
-        if not slide_data.imageQuery:
+        query = (slide_data.imageQuery or "").strip()
+        if not query and slide_data.visualMetadata:
+            query = str((slide_data.visualMetadata.visualConfig or {}).get("imageQuery") or "").strip()
+        asset = slide_data.visual.asset if slide_data.visual else None
+        if asset and asset.status == "ready" and asset.url:
+            try:
+                import httpx
+                async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+                    resp = await client.get(asset.url)
+                    resp.raise_for_status()
+                return BytesIO(resp.content), asset.attribution
+            except Exception as exc:
+                logger.warning("Stored visual asset download failed for %s: %s", slide_data.title, exc)
+                # fall through to legacy stock fetch
+        if not query:
             return None, None
         try:
-            return await self.stock_photo_service.fetch_image(slide_data.imageQuery, orientation="landscape", subject=subject)
+            return await self.stock_photo_service.fetch_image(query, orientation="landscape", subject=subject)
         except Exception as exc:
             logger.warning("Image fetch failed for %s: %s", slide_data.title, exc)
             return None, None

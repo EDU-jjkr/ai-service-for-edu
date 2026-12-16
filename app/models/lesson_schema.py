@@ -40,6 +40,8 @@ class LessonMetadata(BaseModel):
     grade: str
     standards: List[str] = []  # Aligned curriculum standards (e.g., ["RL.5.1", "RL.5.2"])
     theme: str = "default"  # PowerPoint theme name
+    imageStyle: Optional[str] = None  # Deck-level art direction for visuals (Phase 3)
+    visualPlan: Optional[Dict[str, Any]] = None  # Deck visual plan summary (Phase 3)
     pedagogical_model: PedagogicalModel = PedagogicalModel.I_DO_WE_DO_YOU_DO
     pedagogical_flow: str = "default_classroom"
     created_at: datetime = Field(default_factory=datetime.utcnow)
@@ -73,6 +75,31 @@ class VisualMetadata(BaseModel):
     confidence: Optional[float] = None  # Confidence score 0-100
     generatedBy: Optional[str] = None  # 'mermaid', 'chartjs', 'latex', 'dalle3', 'unsplash', 'pexels'
     reasoning: Optional[str] = None  # Why this visual type was chosen
+
+
+class VisualAsset(BaseModel):
+    """Resolved visual asset. Phase 1 stores the provider URL (no new storage infra)."""
+    status: str = "pending"  # ready | failed | skipped | pending
+    url: Optional[str] = None
+    provider: Optional[str] = None  # unsplash | pexels | curated | generated | native
+    providerId: Optional[str] = None
+    attribution: Optional[str] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+    failureReason: Optional[str] = None
+
+
+class SlideVisual(BaseModel):
+    """Canonical per-slide visual contract (legacy imageQuery/visualMetadata mirror it)."""
+    family: str = "none"  # photo|diagram|chart|equation|illustration|comparison|timeline|none
+    layoutId: Optional[str] = None
+    sourceStrategy: str = "none"  # native|curated|stock|generated|none
+    prompt: Optional[str] = None
+    query: Optional[str] = None
+    caption: Optional[str] = None
+    altText: Optional[str] = None
+    aspectRatio: Optional[str] = None
+    asset: Optional[VisualAsset] = None
 
 
 class PedagogicalRole(str, Enum):
@@ -160,6 +187,7 @@ class PracticeMetadata(BaseModel):
 class Slide(BaseModel):
     """Individual slide in the lesson deck"""
     title: str
+    headline: Optional[str] = None
     content: str
     order: int
     slideType: SlideType = SlideType.CONCEPT
@@ -169,6 +197,7 @@ class Slide(BaseModel):
     imageQuery: Optional[str] = None  # Search query for stock photos (e.g., "sun shining on ocean")
     imageUrl: Optional[str] = None  # Deprecated: kept for backward compatibility
     visualMetadata: Optional[VisualMetadata] = None
+    visual: Optional[SlideVisual] = None
     clusterId: Optional[str] = None
     pedagogicalRole: Optional[PedagogicalRole] = None
     instructionalGoal: Optional[str] = None
