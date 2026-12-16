@@ -44,6 +44,12 @@ class LessonMetadata(BaseModel):
     visualPlan: Optional[Dict[str, Any]] = None  # Deck visual plan summary (Phase 3)
     pedagogical_model: PedagogicalModel = PedagogicalModel.I_DO_WE_DO_YOU_DO
     pedagogical_flow: str = "default_classroom"
+    engine: Optional[str] = "core"
+    gammaId: Optional[str] = None
+    gammaUrl: Optional[str] = None
+    gammaEmbedUrl: Optional[str] = None
+    exportUrl: Optional[str] = None
+    gammaSlideImages: List[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
@@ -196,6 +202,7 @@ class Slide(BaseModel):
     speakerNotes: Optional[str] = None  # Notes for the teacher
     imageQuery: Optional[str] = None  # Search query for stock photos (e.g., "sun shining on ocean")
     imageUrl: Optional[str] = None  # Deprecated: kept for backward compatibility
+    gammaImageUrl: Optional[str] = None  # Rendered PNG URL for Gamma AI slides
     visualMetadata: Optional[VisualMetadata] = None
     visual: Optional[SlideVisual] = None
     clusterId: Optional[str] = None
@@ -254,6 +261,7 @@ class DeckGenerateRequest(BaseModel):
     pedagogical_model: Optional[PedagogicalModel] = PedagogicalModel.I_DO_WE_DO_YOU_DO
     pedagogyFlow: Optional[str] = "default_classroom"
     level: Optional[DifferentiationLevel] = DifferentiationLevel.CORE
+    engine: Optional[str] = "core"  # "core" (built-in) or "gamma" / "advanced" (Gamma AI)
     additionalInstructions: Optional[str] = None  # Custom instructions from teacher
 
 

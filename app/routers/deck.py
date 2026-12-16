@@ -1,5 +1,5 @@
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from app.models.schemas import DeckGenerateRequest, DeckGenerateResponse, Slide, VisualMetadata, PPTXRenderRequest
 from app.models.modify_schemas import DeckModifyRequest
 from app.models.lesson_schema import LessonDeck, LessonMetadata, LearningStructure, LearningObjective, BloomLevel, SlideType, PedagogicalRole, ContentMode, DensityLevel, ImportanceLevel, VisualIntent, EditingHints, PracticeMetadata, ContentBlock
@@ -13,6 +13,14 @@ from app.services.layout_registry import enforce_text_budget
 from app.services.visual_repair import apply_visual_action
 from app.services.slide_quality import apply_quality_guards_to_lesson
 from app.services.prompt_stack import build_lesson_planner_prompt, build_slide_author_prompt
+from app.services.gamma_service import (
+    GAMMA_ASSETS_DIR,
+    export_and_cache_gamma_pngs,
+    generate_gamma_deck,
+    sanitize_gamma_id,
+)
+from pathlib import Path
+import re
 import logging
 import json
 import asyncio
@@ -21,6 +29,13 @@ from typing import Any, Optional
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+def _resolve_deck_engine(engine: str | None) -> str:
+    normalized = (engine or "").strip().lower()
+    if normalized in {"gamma", "advanced"}:
+        return "gamma"
+    return "core"
 
 
 def _visual_metadata_from_spec(visual_spec: dict | None) -> VisualMetadata | None:
@@ -706,7 +721,9 @@ async def generate_deck(request: DeckGenerateRequest):
 
         topics_list = [str(topic) for topic in topics_list if topic]
 
-        if request.structuredFormat or len(topics_list) > 1:
+        if _resolve_deck_engine(request.engine) == "gamma":
+            lesson_deck = await generate_gamma_deck(request)
+        elif request.structuredFormat or len(topics_list) > 1:
             lesson_deck = await _generate_planned_lesson_deck(request)
         else:
             lesson_deck = await _generate_legacy_lesson_deck(request, topics_list)
@@ -738,13 +755,27 @@ async def generate_deck_pptx(request: DeckGenerateRequest):
 
         from app.models.lesson_schema import DifferentiationLevel
 
-        if request.structuredFormat or len(topics_list) > 1:
+        if _resolve_deck_engine(request.engine) == "gamma":
+            lesson_deck = await generate_gamma_deck(request)
+            if lesson_deck.meta.exportUrl:
+                import httpx
+                from io import BytesIO
+                async with httpx.AsyncClient(timeout=60.0) as client:
+                    pptx_resp = await client.get(lesson_deck.meta.exportUrl, follow_redirects=True)
+                    if pptx_resp.status_code < 400:
+                        filename = f"{request.topic or topics_list[0] or 'lesson'}_gamma.pptx".replace(' ', '_')
+                        return StreamingResponse(
+                            BytesIO(pptx_resp.content),
+                            media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                            headers={"Content-Disposition": f"attachment; filename={filename}"}
+                        )
+        elif request.structuredFormat or len(topics_list) > 1:
             lesson_deck = await _generate_planned_lesson_deck(request)
         else:
             lesson_deck = await _generate_legacy_lesson_deck(request, topics_list)
 
-        # Step 3.5: Differentiate if requested
-        if request.level and request.level != DifferentiationLevel.CORE:
+        # Step 3.5: Differentiate if requested (Core engine only)
+        if _resolve_deck_engine(request.engine) != "gamma" and request.level and request.level != DifferentiationLevel.CORE:
             logger.info(f"[PPTX EXPORT] Differentiating to level: {request.level}")
             from app.services.differentiation import DifferentiationService
             diff_service = DifferentiationService()
@@ -814,14 +845,18 @@ async def generate_complete_deck(request: DeckGenerateRequest):
         StreamingResponse with .pptx file
     """
     try:
-        logger.info(f"[COMPLETE PIPELINE] Starting for topic: {request.topic or request.topics}")
-        lesson_deck = await _generate_planned_lesson_deck(request)
+        logger.info(f"[COMPLETE PIPELINE] Starting for topic: {request.topic or request.topics} (engine={request.engine})")
+        engine = _resolve_deck_engine(request.engine)
+        if engine == "gamma":
+            lesson_deck = await generate_gamma_deck(request)
+        else:
+            lesson_deck = await _generate_planned_lesson_deck(request)
 
         level_value = request.level.value if hasattr(request.level, 'value') else str(request.level) if request.level else 'CORE'
         level_value = level_value.upper()
         logger.info(f"[DEBUG] Checking differentiation - level_value: {level_value}")
 
-        if level_value != 'CORE':
+        if engine != "gamma" and level_value != 'CORE':
             logger.info(f"[Step 4/4] Applying differentiation for level: {level_value}")
             try:
                 from app.services.differentiation import DifferentiationService, DifferentiationLevel as DiffLevel
@@ -1287,3 +1322,31 @@ async def delete_slide(deck_id: str, slide_id: str):
         "message": "Slide deleted", 
         "warning": warning
     }
+
+
+@router.get("/gamma-assets/{gamma_id}/{filename}")
+async def get_gamma_slide_asset(gamma_id: str, filename: str):
+    """Serve cached or lazily-exported Gamma PNG slide image for direct rendering."""
+    try:
+        safe_id = sanitize_gamma_id(gamma_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid gamma ID")
+
+    if not re.match(r"^slide_\d{2}\.png$", filename):
+        raise HTTPException(status_code=400, detail="Invalid slide asset filename")
+
+    asset_path = (GAMMA_ASSETS_DIR / safe_id / filename).resolve()
+    if not str(asset_path).startswith(str(GAMMA_ASSETS_DIR.resolve())):
+        raise HTTPException(status_code=400, detail="Invalid asset path")
+
+    if not asset_path.is_file():
+        await export_and_cache_gamma_pngs(safe_id)
+
+    if not asset_path.is_file():
+        raise HTTPException(status_code=404, detail="Gamma slide image not found")
+
+    return FileResponse(
+        path=asset_path,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
